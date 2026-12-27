@@ -21,6 +21,7 @@ class LibraryPage extends StatefulWidget {
 
 class _LibraryPageState extends State<LibraryPage> {
   MediaType? _filter;
+  bool _importing = false;
 
   IconData _importIcon(MediaType type) {
     switch (type) {
@@ -34,6 +35,8 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> _import(MediaType type) async {
+    if (_importing) return;
+    setState(() => _importing = true);
     try {
       String? path;
       if (type == MediaType.manga) {
@@ -98,6 +101,8 @@ class _LibraryPageState extends State<LibraryPage> {
           context,
         ).showSnackBar(SnackBar(content: Text('导入失败: $e')));
       }
+    } finally {
+      if (mounted) setState(() => _importing = false);
     }
   }
 
@@ -118,6 +123,7 @@ class _LibraryPageState extends State<LibraryPage> {
           PopupMenuButton<MediaType>(
             tooltip: '导入本地内容',
             icon: const Icon(Icons.add),
+            enabled: !_importing,
             onSelected: _import,
             itemBuilder: (context) => [
               for (final t in MediaType.values)

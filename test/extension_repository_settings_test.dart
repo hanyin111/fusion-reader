@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,11 +8,31 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fusion_reader/pages/extension_repository_page.dart';
 import 'package:fusion_reader/services/extension_manager.dart';
 import 'package:fusion_reader/services/extension_repository.dart';
+import 'package:fusion_reader/services/extension_runtime.dart';
 import 'package:fusion_reader/services/storage.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import 'extension_repository_test.dart' show MemoryAdapter, script, entryFor;
+
+class PendingStartupService extends ExtensionService {
+  final ready = Completer<void>();
+  int initCalls = 0;
+  bool _loaded = false;
+  PendingStartupService({
+    required super.meta,
+    required super.script,
+    required super.prelude,
+  });
+  @override
+  bool get loaded => _loaded;
+  @override
+  Future<void> init() async {
+    initCalls++;
+    await ready.future;
+    _loaded = true;
+  }
+}
 
 class TestPaths extends PathProviderPlatform {
   final String root;
@@ -94,6 +115,40 @@ void main() {
       expect(factories, isEmpty);
       expect(adapter.requests, isEmpty);
       await expectLater(manager.updateInstalled(), throwsFormatException);
+    },
+  );
+
+  test(
+    'startup opens offline while source initialization is unavailable',
+    () async {
+      await Storage.installScript('fixture', script);
+      late PendingStartupService source;
+      final reopened = ExtensionManager.forTesting(
+        repositoryFactory: (url) {
+          fail('Startup must not contact a repository');
+        },
+        serviceFactory: (meta, script, prelude) => source =
+            PendingStartupService(meta: meta, script: script, prelude: prelude),
+      );
+      try {
+        await reopened.init().timeout(const Duration(seconds: 1));
+        expect(reopened.initialized, isTrue);
+        expect(reopened.enabled.single, same(source));
+        expect(reopened.loadErrors, isEmpty);
+        expect(source.initCalls, 0);
+        final opening = reopened.ensureLoaded('fixture');
+        expect(source.initCalls, 1);
+        expect(source.loaded, isFalse);
+        source.ready.complete();
+        expect(await opening, same(source));
+        expect(source.loaded, isTrue);
+        await reopened.ensureLoaded('fixture');
+        expect(source.initCalls, 1);
+      } finally {
+        reopened.suspend();
+        reopened.dispose();
+        await Storage.uninstallScript('fixture');
+      }
     },
   );
 

@@ -18,10 +18,23 @@ class LocalLibrary {
   static const package = 'local';
 
   static const imageExtensions = {
-    '.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif'
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.webp',
+    '.gif',
+    '.bmp',
+    '.avif',
   };
   static const videoExtensions = {
-    '.mp4', '.mkv', '.avi', '.mov', '.webm', '.flv', '.ts', '.m4v'
+    '.mp4',
+    '.mkv',
+    '.avi',
+    '.mov',
+    '.webm',
+    '.flv',
+    '.ts',
+    '.m4v',
   };
   static const textExtensions = {'.txt'};
   static const epubExtensions = {'.epub'};
@@ -46,6 +59,7 @@ class LocalLibrary {
       url: path,
       cover: cover,
     );
+    // An empty or unreadable selection must not create a successful shelf entry.
     if (type == MediaType.manga) await _mangaDetail(item);
     await Storage.addLocalItem(item);
     return item;
@@ -80,13 +94,17 @@ class LocalLibrary {
 
       // A folder of chapter folders, or a single chapter of loose images.
       final subChapters = children
-          .where((e) =>
-              (e is Directory && _imagesIn(e).isNotEmpty) ||
-              (e is File && _isArchive(e.path)))
+          .where(
+            (e) =>
+                (e is Directory && _imagesIn(e).isNotEmpty) ||
+                (e is File && _isArchive(e.path)),
+          )
           .toList();
       if (subChapters.isNotEmpty) {
         for (final child in subChapters) {
-          episodes.add(MediaEpisode(name: _baseName(child.path), url: child.path));
+          episodes.add(
+            MediaEpisode(name: _baseName(child.path), url: child.path),
+          );
         }
       }
       if (_imagesIn(dir).isNotEmpty) {
@@ -113,7 +131,9 @@ class LocalLibrary {
       final book = await EpubBook.open(path);
       for (final chapter in book.chapters) {
         // The href identifies the document inside the archive.
-        episodes.add(MediaEpisode(name: chapter.title, url: '$path#${chapter.href}'));
+        episodes.add(
+          MediaEpisode(name: chapter.title, url: '$path#${chapter.href}'),
+        );
       }
       return MediaDetail(
         title: book.title.isNotEmpty ? book.title : item.title,
@@ -127,11 +147,15 @@ class LocalLibrary {
     }
 
     if (FileSystemEntity.isDirectorySync(path)) {
-      for (final file in Directory(path).listSync().toList()..sort(_compareNatural)) {
+      for (final file in Directory(
+        path,
+      ).listSync().toList()..sort(_compareNatural)) {
         if (file is File &&
             (textExtensions.contains(_ext(file.path)) ||
                 epubExtensions.contains(_ext(file.path)))) {
-          episodes.add(MediaEpisode(name: _baseName(file.path), url: file.path));
+          episodes.add(
+            MediaEpisode(name: _baseName(file.path), url: file.path),
+          );
         }
       }
       if (episodes.isEmpty) throw Exception('该文件夹里没有 .txt / .epub 文件');
@@ -141,11 +165,13 @@ class LocalLibrary {
       final marks = _chapterMarks(text);
       if (marks.length >= 2) {
         for (var i = 0; i < marks.length; i++) {
-          episodes.add(MediaEpisode(
-            name: marks[i].title,
-            // The range is encoded in the url so watch() need not re-scan.
-            url: '$path#${marks[i].start}-${marks[i].end}',
-          ));
+          episodes.add(
+            MediaEpisode(
+              name: marks[i].title,
+              // The range is encoded in the url so watch() need not re-scan.
+              url: '$path#${marks[i].start}-${marks[i].end}',
+            ),
+          );
         }
       } else {
         episodes.add(MediaEpisode(name: '全文', url: path));
@@ -164,9 +190,13 @@ class LocalLibrary {
     final path = item.url;
     final episodes = <MediaEpisode>[];
     if (FileSystemEntity.isDirectorySync(path)) {
-      for (final file in Directory(path).listSync().toList()..sort(_compareNatural)) {
+      for (final file in Directory(
+        path,
+      ).listSync().toList()..sort(_compareNatural)) {
         if (file is File && videoExtensions.contains(_ext(file.path))) {
-          episodes.add(MediaEpisode(name: _baseName(file.path), url: file.path));
+          episodes.add(
+            MediaEpisode(name: _baseName(file.path), url: file.path),
+          );
         }
       }
       if (episodes.isEmpty) throw Exception('该文件夹里没有视频文件');
@@ -204,8 +234,9 @@ class LocalLibrary {
   static Future<List<String>> _extractArchive(String path) async {
     final cacheRoot = await getTemporaryDirectory();
     final target = Directory(
-        '${cacheRoot.path}${Platform.pathSeparator}local_cbz${Platform.pathSeparator}'
-        '${path.hashCode.toRadixString(16)}');
+      '${cacheRoot.path}${Platform.pathSeparator}local_cbz${Platform.pathSeparator}'
+      '${path.hashCode.toRadixString(16)}',
+    );
     if (!target.existsSync()) {
       target.createSync(recursive: true);
       // Decode from bytes so no file handle stays pinned on the archive.
@@ -222,12 +253,28 @@ class LocalLibrary {
     return _imagesIn(target).map((f) => f.path).toList();
   }
 
-  static Future<List<dynamic>> _novelContent(String url) async {
+  // Share one decoded TXT across all its chapter ranges for a single search.
+  static Future<List<dynamic>> Function(String) novelSearchReader(String path) {
+    Future<String>? decoded;
+    return (url) {
+      if (textExtensions.contains(_ext(path)) && url.startsWith('$path#')) {
+        return _novelContent(url, decoded: decoded ??= _readText(File(path)));
+      }
+      return _novelContent(url);
+    };
+  }
+
+  static Future<List<dynamic>> _novelContent(
+    String url, {
+    Future<String>? decoded,
+  }) async {
     // EPUB chapters are addressed as "<file>#<href-inside-archive>".
     final hashIndex = url.lastIndexOf('#');
     if (hashIndex > 0 && _isEpub(url.substring(0, hashIndex))) {
       return EpubBook.readChapter(
-          url.substring(0, hashIndex), url.substring(hashIndex + 1));
+        url.substring(0, hashIndex),
+        url.substring(hashIndex + 1),
+      );
     }
     if (_isEpub(url)) {
       final book = await EpubBook.open(url);
@@ -247,7 +294,7 @@ class LocalLibrary {
       }
     }
 
-    final text = await _readText(File(path));
+    final text = await (decoded ?? _readText(File(path)));
     final slice = (start != null && end != null)
         ? text.substring(start.clamp(0, text.length), end.clamp(0, text.length))
         : text;
@@ -312,12 +359,13 @@ class LocalLibrary {
   }
 
   static List<File> _imagesIn(Directory dir) {
-    final files = dir
-        .listSync()
-        .whereType<File>()
-        .where((f) => imageExtensions.contains(_ext(f.path)))
-        .toList()
-      ..sort(_compareNatural);
+    final files =
+        dir
+            .listSync()
+            .whereType<File>()
+            .where((f) => imageExtensions.contains(_ext(f.path)))
+            .toList()
+          ..sort(_compareNatural);
     return files;
   }
 
@@ -357,8 +405,9 @@ class LocalLibrary {
 
   static String _baseName(String path) {
     final normalized = path.replaceAll('\\', '/');
-    final trimmed =
-        normalized.endsWith('/') ? normalized.substring(0, normalized.length - 1) : normalized;
+    final trimmed = normalized.endsWith('/')
+        ? normalized.substring(0, normalized.length - 1)
+        : normalized;
     final slash = trimmed.lastIndexOf('/');
     return slash < 0 ? trimmed : trimmed.substring(slash + 1);
   }

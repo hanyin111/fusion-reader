@@ -11,15 +11,27 @@ import 'storage.dart';
 
 /// Owns installed plugins. Source scripts are distributed independently.
 class ExtensionManager extends ChangeNotifier {
-  ExtensionManager._({ExtensionRepository Function(String)? repositoryFactory})
-    : _repository =
-          repositoryFactory ?? ((url) => ExtensionRepository(url: url));
+  ExtensionManager._({
+    ExtensionRepository Function(String)? repositoryFactory,
+    ExtensionService Function(ExtensionMeta, String, String)? serviceFactory,
+  }) : _repository =
+           repositoryFactory ?? ((url) => ExtensionRepository(url: url)),
+       _serviceFactory =
+           serviceFactory ??
+           ((meta, script, prelude) =>
+               ExtensionService(meta: meta, script: script, prelude: prelude));
   @visibleForTesting
   factory ExtensionManager.forTesting({
     required ExtensionRepository Function(String) repositoryFactory,
-  }) => ExtensionManager._(repositoryFactory: repositoryFactory);
+    ExtensionService Function(ExtensionMeta, String, String)? serviceFactory,
+  }) => ExtensionManager._(
+    repositoryFactory: repositoryFactory,
+    serviceFactory: serviceFactory,
+  );
   static final ExtensionManager instance = ExtensionManager._();
   final ExtensionRepository Function(String) _repository;
+  final ExtensionService Function(ExtensionMeta, String, String)
+  _serviceFactory;
 
   static const legacyPackages = [
     'mangadex',
@@ -69,6 +81,22 @@ class ExtensionManager extends ChangeNotifier {
   }
 
   bool get initialized => _initialized;
+  bool get busy =>
+      checkingRepository || _installing.isNotEmpty || _downloading.isNotEmpty;
+
+  /// Release network-capable runtimes when the user chooses local-only mode.
+  void suspend() {
+    for (final service in _services.values) {
+      service.dispose();
+    }
+    _services.clear();
+    _loadErrors.clear();
+    Network.declaredModes.clear();
+    catalog = null;
+    _initialized = false;
+    notifyListeners();
+  }
+
   Map<String, String> get loadErrors => Map.unmodifiable(_loadErrors);
 
   /// Every known extension (enabled or not), sorted by type then name.
@@ -105,7 +133,8 @@ class ExtensionManager extends ChangeNotifier {
         );
       } catch (_) {}
     }
-    // Never wait for a remote repository during startup or offline reading.
+    // Only restore local metadata here. A source's load() may make network
+    // requests; running it during startup can block the entire app offline.
     for (final entry in Storage.installedScripts().entries) {
       await _loadScript(entry.value, packageHint: entry.key);
     }
@@ -124,19 +153,8 @@ class ExtensionManager extends ChangeNotifier {
     }
     _services[meta.package]?.dispose();
     Network.declaredModes[meta.package] = NetMode.fromString(meta.network);
-    final service = ExtensionService(
-      meta: meta,
-      script: script,
-      prelude: _prelude,
-    );
-    if (!Storage.isExtensionDisabled(meta.package)) {
-      try {
-        await service.init();
-        _loadErrors.remove(meta.package);
-      } catch (e) {
-        _loadErrors[meta.package] = e.toString();
-      }
-    }
+    final service = _serviceFactory(meta, script, _prelude);
+    _loadErrors.remove(meta.package);
     _services[meta.package] = service;
     notifyListeners();
     return service;
@@ -276,6 +294,10 @@ class ExtensionManager extends ChangeNotifier {
     if (repositoryError != null) throw Exception(repositoryError);
     final failures = <String, String>{};
     for (final entry in catalog?.extensions ?? <RepositoryExtension>[]) {
+      try {
+      } on FormatException {
+        continue;
+      }
       final restore =
           restoreLegacy &&
           legacyPackages.contains(entry.package) &&
@@ -345,7 +367,16 @@ class ExtensionManager extends ChangeNotifier {
   Future<ExtensionService> ensureLoaded(String package) async {
     final service = _services[package];
     if (service == null) throw Exception('扩展 $package 未安装');
-    if (!service.loaded) await service.init();
+    if (!service.loaded) {
+      try {
+        await service.init();
+        if (_loadErrors.remove(package) != null) notifyListeners();
+      } catch (error) {
+        _loadErrors[package] = error.toString();
+        notifyListeners();
+        rethrow;
+      }
+    }
     return service;
   }
 }

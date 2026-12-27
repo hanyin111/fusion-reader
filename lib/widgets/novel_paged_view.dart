@@ -6,12 +6,15 @@ import 'package:flutter/services.dart';
 import '../models/models.dart';
 import '../models/reader_settings.dart';
 import '../services/novel_pagination.dart';
+import '../services/reading_marks.dart';
+import 'novel_highlight.dart';
 
 class NovelPagedView extends StatefulWidget {
   final NovelWatch watch;
   final String title;
   final NovelReaderSettings settings;
   final NovelPosition position;
+  final ReadingSpot? highlight;
   final ValueChanged<NovelPosition> onPositionChanged;
   final VoidCallback onCenterTap;
   final VoidCallback? onPreviousChapter;
@@ -24,6 +27,7 @@ class NovelPagedView extends StatefulWidget {
     required this.title,
     required this.settings,
     required this.position,
+    this.highlight,
     required this.onPositionChanged,
     required this.onCenterTap,
     required this.imageBuilder,
@@ -230,13 +234,17 @@ class _NovelPagedViewState extends State<NovelPagedView> {
                                             padding: EdgeInsets.only(
                                               bottom: part.gap,
                                             ),
-                                            child: Text(
-                                              part.displayText,
+                                            child: novelText(
+                                              part.text,
+                                              block: part.start.block,
+                                              start: part.start.offset,
+                                              indent: part.indented,
+                                              highlight: widget.highlight,
                                               style: part.title
                                                   ? titleStyle
                                                   : style,
-                                              textScaler: scaler,
-                                              textAlign:
+                                              scaler: scaler,
+                                              align:
                                                   !part.title &&
                                                       settings.justify
                                                   ? TextAlign.justify

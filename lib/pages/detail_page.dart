@@ -6,6 +6,8 @@ import '../services/local_library.dart';
 import '../services/offline_cache.dart';
 import '../services/sources.dart';
 import '../services/storage.dart';
+import '../services/reading_marks.dart';
+import '../widgets/reading_marks_sheet.dart';
 import '../widgets/media_card.dart';
 import '../widgets/comments_button.dart';
 import '../widgets/source_image.dart';
@@ -93,7 +95,18 @@ class _DetailPageState extends State<DetailPage> {
     });
   }
 
-  Future<void> _openEpisode(int episodeIndex) async {
+  Future<void> _showMarks(MediaEpisodeGroup group) async {
+    final mark = await ReadingMarksSheet.show(context, widget.item, group);
+    if (!mounted) return;
+    setState(() {});
+    if (mark == null) return;
+    final groups = _detail!.episodes;
+    if (_groupIndex >= groups.length) return;
+    final index = groups[_groupIndex].urls.indexWhere((e) => e.url == mark.url);
+    if (index >= 0) await _openEpisode(index, mark: mark);
+  }
+
+  Future<void> _openEpisode(int episodeIndex, {ReadingSpot? mark}) async {
     final detail = _detail!;
     final group = detail.episodes[_groupIndex];
     final item = _displayItem;
@@ -101,6 +114,7 @@ class _DetailPageState extends State<DetailPage> {
     switch (item.type) {
       case MediaType.manga:
         page = MangaReaderPage(
+          initialPage: mark?.block,
           item: item,
           group: group,
           groupIndex: _groupIndex,
@@ -108,6 +122,7 @@ class _DetailPageState extends State<DetailPage> {
         );
       case MediaType.novel:
         page = NovelReaderPage(
+          initialSpot: mark,
           item: item,
           group: group,
           groupIndex: _groupIndex,
@@ -310,6 +325,10 @@ class _DetailPageState extends State<DetailPage> {
   Widget _buildDetail(MediaDetail detail, String sourceName) {
     final history = Storage.historyOf(widget.item.key);
     final group = detail.episodes.isEmpty ? null : detail.episodes[_groupIndex];
+    final showMarks = group != null && widget.item.type != MediaType.anime;
+    final marked = showMarks
+        ? ReadingMarks(widget.item, group).read().map((e) => e.url).toSet()
+        : const <String>{};
 
     return CustomScrollView(
       slivers: [
@@ -453,6 +472,12 @@ class _DetailPageState extends State<DetailPage> {
                   '共 ${group?.urls.length ?? 0} 个章节/剧集',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
+                if (showMarks)
+                  TextButton.icon(
+                    icon: const Icon(Icons.bookmarks_outlined, size: 18),
+                    label: const Text('章节书签'),
+                    onPressed: () => _showMarks(group),
+                  ),
                 if (group != null &&
                     group.urls.isNotEmpty &&
                     !LocalLibrary.isLocal(widget.item.package))
@@ -516,7 +541,15 @@ class _DetailPageState extends State<DetailPage> {
                       fontWeight: isLast ? FontWeight.bold : null,
                     ),
                   ),
-                  leading: isLast ? const Icon(Icons.bookmark, size: 18) : null,
+                  leading: marked.contains(ep.url)
+                      ? const Icon(
+                          Icons.bookmark,
+                          size: 18,
+                          semanticLabel: '已添加书签',
+                        )
+                      : isLast
+                      ? const Icon(Icons.history, size: 18)
+                      : null,
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [

@@ -1,6 +1,7 @@
 name: Build Windows release
 
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       release_tag:
@@ -14,10 +15,13 @@ on:
 
 permissions:
   contents: write
-  actions: write
+  actions: read
 
 jobs:
   windows:
+    permissions:
+      contents: write
+      actions: write
     runs-on: windows-latest
     timeout-minutes: 35
     env:
@@ -34,7 +38,7 @@ jobs:
         shell: pwsh
         run: |
           $version = ((Select-String -Path pubspec.yaml -Pattern '^version:').Line -replace '^version:\s*','').Split('+')[0].Trim()
-          if ($env:RELEASE_TAG -ne "v$version") { throw 'Release tag does not match app version' }
+          if ($env:RELEASE_TAG -and $env:RELEASE_TAG -ne "v$version") { throw 'Release tag does not match app version' }
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
       - uses: subosito/flutter-action@v2
         with:
@@ -82,9 +86,11 @@ jobs:
           name: windows-x64
           path: FusionReader-*-windows-x64.zip
       - name: Upload Windows package
+        if: inputs.release_tag != ''
         shell: pwsh
         run: gh release upload "$env:RELEASE_TAG" "FusionReader-$env:RELEASE_VERSION-windows-x64.zip" --clobber
       - name: Trigger publication if the other platform builds have finished
+        if: inputs.release_tag != ''
         shell: pwsh
         run: |
           $status = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:PLATFORM_BUILD_RUN" --jq .status

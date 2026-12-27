@@ -6,9 +6,11 @@ import 'package:fusion_reader/models/danmaku.dart';
 import 'package:fusion_reader/services/danmaku_service.dart';
 import 'package:fusion_reader/services/image_loader.dart';
 import 'package:fusion_reader/services/network.dart';
+import 'package:fusion_reader/services/network_proxy_settings.dart';
 import 'package:fusion_reader/services/proxy_resolver.dart';
 
 void main() {
+  _NetworkTestBinding();
   late HttpServer origin;
   late HttpServer proxy;
   late String proxyAddress;
@@ -40,7 +42,11 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
       if (request.method == 'CONNECT') {
         request.response.statusCode = HttpStatus.badGateway;
       } else if (request.uri.path == '/comments.xml') {
-        request.response.headers.contentType = ContentType('text', 'xml', charset: 'utf-8');
+        request.response.headers.contentType = ContentType(
+          'text',
+          'xml',
+          charset: 'utf-8',
+        );
         request.response.write(
           '<i><d p="1,1,25,16777215,0,0,0,0">代理弹幕</d></i>',
         );
@@ -67,6 +73,8 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
   });
 
   tearDown(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemProxyResolver.channel, null);
     Network.setProxyResolverForTesting(null);
     Network.declaredModes.clear();
     await origin.close(force: true);
@@ -74,6 +82,162 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
   });
 
   String url(String path) => 'http://127.0.0.1:${origin.port}$path';
+
+  test(
+    'proxy diagnostics distinguish a refused port from an HTTP tunnel failure',
+    () async {
+      await expectLater(
+        NetworkProxySettings.test(proxyAddress),
+        throwsA(
+          isA<ProxyConnectionTestException>().having(
+            (error) => error.message,
+            'phase',
+            contains('代理端口可连接，但 HTTPS 测试失败'),
+          ),
+        ),
+      );
+      expect(
+        proxyRequests.single,
+        startsWith('CONNECT www.cloudflare.com:443'),
+      );
+      await proxy.close(force: true);
+      await expectLater(
+        NetworkProxySettings.test(proxyAddress),
+        throwsA(
+          isA<ProxyConnectionTestException>().having(
+            (error) => error.message,
+            'phase',
+            contains('无法连接代理端口'),
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'manual proxy works when a compatibility environment exposes no OS proxy',
+    () async {
+      final resolver = SystemProxyResolver(
+        environment: {'HTTPS_PROXY': 'http://127.0.0.1:1', 'NO_PROXY': '*'},
+        loadSettings: () async => const SystemProxySettings(bypass: ['*']),
+      )..setManualAddress('http://$proxyAddress');
+      Network.setProxyResolverForTesting(resolver);
+      expect(
+        (await Network.forPackage('fixture').get<String>(url('/manual'))).data,
+        'proxied',
+      );
+      expect(
+        resolver.findProxy(Uri.parse('https://external.invalid')),
+        'PROXY $proxyAddress',
+      );
+      expect(
+        (await Network.forPackage(
+          'fixture',
+          override: 'direct',
+        ).get<String>(url('/direct'))).data,
+        'direct',
+      );
+      resolver.setManualAddress('');
+      expect(
+        (await Network.forPackage(
+          'fixture',
+        ).get<String>(url('/automatic'))).data,
+        'direct',
+      );
+      expect(proxyRequests, hasLength(1));
+      expect(directRequests, hasLength(2));
+    },
+  );
+
+  test(
+    'manual proxy validation rejects unsupported and ambiguous endpoints',
+    () {
+      expect(
+        normalizeManualHttpProxy(' http://127.0.0.1:7890/ '),
+        '127.0.0.1:7890',
+      );
+      expect(normalizeManualHttpProxy('[::1]:7890'), '[::1]:7890');
+      expect(normalizeManualHttpProxy(''), '');
+      for (final address in [
+        'proxy.example',
+        'https://proxy.example:7890',
+        'socks5://127.0.0.1:7890',
+        'user:password@127.0.0.1:7890',
+        '127.0.0.1:0',
+        '127.0.0.1:65536',
+        '127.0.0.1:7890/path',
+        '127.0.0.1:7890?token=secret',
+      ]) {
+        expect(normalizeManualHttpProxy(address), isNull, reason: address);
+      }
+      final resolver = SystemProxyResolver(environment: {});
+      expect(
+        () => resolver.setManualAddress('socks5://127.0.0.1:7890'),
+        throwsFormatException,
+      );
+    },
+  );
+
+  for (final system in ['android']) {
+    test(
+      '$system discovers the native VPN proxy before the first request',
+      () async {
+        var enabled = true;
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemProxyResolver.channel, (
+              call,
+            ) async {
+              expect(call.method, 'settings');
+              await Future<void>.delayed(const Duration(milliseconds: 5));
+              return {
+                'http': enabled ? proxyAddress : '',
+                'https': enabled ? proxyAddress : '',
+                'bypass': ['*.internal.test'],
+              };
+            });
+        Network.setProxyResolverForTesting(
+          SystemProxyResolver(
+            environment: {},
+            operatingSystem: system,
+            refreshInterval: Duration.zero,
+          ),
+        );
+        Network.declaredModes['fixture'] = NetMode.proxy;
+        final client = Network.forPackage('fixture');
+        expect(
+          (await client.get<String>(url('/native-proxy'))).data,
+          'proxied',
+        );
+        expect(
+          Network.resolvedProxy(uri: Uri.parse('https://external.test')),
+          proxyAddress,
+        );
+        expect(
+          Network.resolvedProxy(uri: Uri.parse('https://reader.internal.test')),
+          '',
+        );
+        enabled = false;
+        expect((await client.get<String>(url('/vpn-off'))).data, 'direct');
+        expect(proxyRequests, hasLength(1));
+        expect(directRequests, hasLength(1));
+      },
+    );
+  }
+
+  test(
+    'a discovered proxy failure never retries the target directly',
+    () async {
+      await proxy.close(force: true);
+      await expectLater(
+        Network.forPackage(
+          'fixture',
+          override: 'proxy',
+        ).get<String>(url('/no-fallback')),
+        throwsA(isA<DioException>()),
+      );
+      expect(directRequests, isEmpty);
+    },
+  );
 
   test(
     'first concurrent source requests use Windows proxy without env variables',
@@ -267,4 +431,10 @@ ProxyOverride REG_SZ <local>;127.*;*.internal.test
       expect(proxyRequests, isEmpty);
     },
   );
+}
+
+class _NetworkTestBinding extends AutomatedTestWidgetsFlutterBinding {
+  // These tests exercise real loopback sockets, never public sites.
+  @override
+  bool get overrideHttpClient => false;
 }

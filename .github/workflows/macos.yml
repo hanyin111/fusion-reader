@@ -1,6 +1,7 @@
 name: macOS validation and package
 
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       source_ref:
@@ -117,6 +118,7 @@ jobs:
           name: macos
           path: FusionReader-macos.zip
       - name: Attach verified package to existing test release
+        if: inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}

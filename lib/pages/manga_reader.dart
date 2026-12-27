@@ -7,6 +7,8 @@ import '../models/models.dart';
 import '../services/sources.dart';
 import '../services/storage.dart';
 import '../services/manga_chapters.dart';
+import '../services/reading_marks.dart';
+import '../widgets/reading_marks_sheet.dart';
 import '../widgets/source_image.dart';
 import '../widgets/comments_button.dart';
 import '../widgets/manga_zoom_view.dart';
@@ -16,6 +18,7 @@ class MangaReaderPage extends StatefulWidget {
   final MediaEpisodeGroup group;
   final int groupIndex;
   final int index;
+  final int? initialPage;
 
   const MangaReaderPage({
     super.key,
@@ -23,6 +26,7 @@ class MangaReaderPage extends StatefulWidget {
     required this.group,
     required this.groupIndex,
     required this.index,
+    this.initialPage,
   });
 
   @override
@@ -59,7 +63,7 @@ class _MangaReaderPageState extends State<MangaReaderPage> {
   void initState() {
     super.initState();
     _itemPositions.itemPositions.addListener(_onScroll);
-    _load(restore: true);
+    _load(restore: true, page: widget.initialPage);
   }
 
   @override
@@ -128,7 +132,7 @@ class _MangaReaderPageState extends State<MangaReaderPage> {
     Storage.saveHistory(_record(page), item: widget.item);
   }
 
-  Future<void> _load({bool restore = false}) async {
+  Future<void> _load({bool restore = false, int? page}) async {
     final generation = ++_loadGeneration;
     final chapterIndex = _index;
     final episode = _episode;
@@ -140,8 +144,8 @@ class _MangaReaderPageState extends State<MangaReaderPage> {
     _zoomKey.currentState?.reset();
     // Only the episode the reader was opened at resumes mid-chapter; moving to
     // another chapter starts it from the beginning.
-    var startPage = 0;
-    if (restore) {
+    var startPage = page ?? 0;
+    if (restore && page == null) {
       final history = Storage.historyOf(widget.item.key);
       if (history != null && history.episodeUrl == _episode.url) {
         startPage = history.position;
@@ -197,6 +201,32 @@ class _MangaReaderPageState extends State<MangaReaderPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _onScroll();
     });
+  }
+
+  Future<void> _showMarks() async {
+    final mark = await ReadingMarksSheet.show(
+      context,
+      widget.item,
+      widget.group,
+      current: _watch == null
+          ? null
+          : ReadingSpot(
+              url: _episode.url,
+              chapter: _episode.name,
+              block: _page,
+              preview: '第 ${_page + 1} 页',
+            ),
+    );
+    if (!mounted || mark == null) return;
+    final index = widget.group.urls.indexWhere((e) => e.url == mark.url);
+    if (index < 0) return;
+    if (index == _index && _watch != null) {
+      _jumpTo(mark.block.clamp(0, _watch!.urls.length - 1));
+    } else {
+      if (_watch != null) _persist(_page);
+      setState(() => _index = index);
+      await _load(page: mark.block);
+    }
   }
 
   void _go(int delta) {
@@ -385,6 +415,11 @@ class _MangaReaderPageState extends State<MangaReaderPage> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
+              ),
+              IconButton(
+                tooltip: '章节书签',
+                onPressed: _showMarks,
+                icon: const Icon(Icons.bookmarks_outlined, color: Colors.white),
               ),
               CommentsButton(
                 item: widget.item,

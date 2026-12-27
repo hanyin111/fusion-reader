@@ -5,6 +5,8 @@ import '../services/offline_cache.dart';
 import '../services/content_filter.dart';
 import '../services/account_service.dart';
 import 'account_page.dart';
+import 'feedback_page.dart';
+import 'network_proxy_page.dart';
 import 'app_update_page.dart';
 import 'cache_list_page.dart';
 import 'library_transfer_page.dart';
@@ -179,6 +181,26 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 24),
           Text('关于', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.settings_ethernet),
+              title: const Text('网络代理'),
+              subtitle: const Text('跟随系统或手动设置 HTTP 代理'),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const NetworkProxyPage()),
+              ),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.feedback_outlined),
+              title: const Text('意见反馈'),
+              subtitle: const Text('提交使用问题或功能建议'),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const FeedbackPage()),
+              ),
+            ),
+          ),
           Card(
             child: ListTile(
               leading: const Icon(Icons.system_update_alt),

@@ -9,6 +9,11 @@ import '../models/reader_settings.dart';
 import '../services/sources.dart';
 import '../services/storage.dart';
 import '../services/novel_pagination.dart';
+import '../services/novel_search.dart';
+import '../services/reading_marks.dart';
+import '../widgets/novel_highlight.dart';
+import '../widgets/reading_marks_sheet.dart';
+import 'novel_search_page.dart';
 import '../widgets/novel_paged_view.dart';
 import '../widgets/novel_settings_sheet.dart';
 import '../widgets/comments_button.dart';
@@ -19,6 +24,7 @@ class NovelReaderPage extends StatefulWidget {
   final MediaEpisodeGroup group;
   final int groupIndex;
   final int index;
+  final ReadingSpot? initialSpot;
 
   const NovelReaderPage({
     super.key,
@@ -26,6 +32,7 @@ class NovelReaderPage extends StatefulWidget {
     required this.group,
     required this.groupIndex,
     required this.index,
+    this.initialSpot,
   });
 
   @override
@@ -48,6 +55,9 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
   int _block = 0;
   int _textOffset = 0;
   int _loadRequest = 0;
+  int _jumpId = 0;
+  ReadingSpot? _highlight;
+  String _query = '';
   Size _scrollSize = Size.zero;
   TextStyle? _scrollStyle;
   TextPainter? _measuredText;
@@ -62,7 +72,7 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
   void initState() {
     super.initState();
     _itemPositions.itemPositions.addListener(_onScroll);
-    _load(restore: true);
+    _load(restore: true, spot: widget.initialSpot);
   }
 
   @override
@@ -186,12 +196,16 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
     );
   }
 
-  Future<void> _load({bool restore = false, bool fromEnd = false}) async {
+  Future<void> _load({
+    bool restore = false,
+    bool fromEnd = false,
+    ReadingSpot? spot,
+  }) async {
     final request = ++_loadRequest;
     final episode = _episode;
-    var start = 0;
-    var offset = 0;
-    if (restore) {
+    var start = spot?.block ?? 0;
+    var offset = spot?.offset ?? 0;
+    if (restore && spot == null) {
       final history = Storage.historyOf(widget.item.key);
       if (history != null && history.episodeUrl == _episode.url) {
         start = history.position;
@@ -201,6 +215,7 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
 
     setState(() {
       _watch = null;
+      _highlight = spot;
       _error = null;
       _block = start;
       _textOffset = offset;
@@ -228,6 +243,77 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
       if (!mounted || request != _loadRequest) return;
       setState(() => _error = e.toString());
     }
+  }
+
+  Future<void> _search() async {
+    final watch = _watch;
+    if (watch == null) return;
+    final hit = await Navigator.of(context).push<ReadingSpot>(
+      MaterialPageRoute(
+        builder: (_) => NovelSearchPage(
+          item: widget.item,
+          group: widget.group,
+          index: _index,
+          watch: watch,
+          query: _query,
+        ),
+      ),
+    );
+    if (!mounted || hit == null) return;
+    _query = hit.preview;
+    _jump(hit);
+  }
+
+  Future<void> _showMarks() async {
+    final watch = _watch;
+    ReadingSpot? current;
+    if (watch != null) {
+      final part = _block > 0 ? watch.blocks[_block - 1] : null;
+      current = ReadingSpot(
+        url: _episode.url,
+        chapter: _episode.name,
+        block: _block,
+        offset: _textOffset,
+        preview: part == null
+            ? '章节开头'
+            : part.isImage
+            ? '插图 · 第 $_block 段'
+            : excerpt(part.text, _textOffset, _textOffset + 56),
+      );
+    }
+    final mark = await ReadingMarksSheet.show(
+      context,
+      widget.item,
+      widget.group,
+      current: current,
+    );
+    if (mounted && mark != null) _jump(mark);
+  }
+
+  void _jump(ReadingSpot spot) {
+    final next = widget.group.urls.indexWhere((e) => e.url == spot.url);
+    if (next < 0) return;
+    _saveDebounce?.cancel();
+    final watch = _watch;
+    if (watch != null) _persist(_block);
+    // Hide overlays so a hit on the first line remains visible.
+    setState(() {
+      _showBars = false;
+      _jumpId++;
+    });
+    if (next != _index || watch == null) {
+      _index = next;
+      _load(spot: spot);
+      return;
+    }
+    setState(() {
+      _block = spot.block.clamp(0, watch.blocks.length);
+      _textOffset = _block == 0
+          ? 0
+          : spot.offset.clamp(0, watch.blocks[_block - 1].text.length);
+      _highlight = spot;
+    });
+    _persist(_block);
   }
 
   void _go(int delta, {bool fromEnd = false}) {
@@ -296,6 +382,7 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
     final foreground = _settings.foreground(context);
 
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       backgroundColor: background,
       extendBody: true,
       extendBodyBehindAppBar: true,
@@ -311,6 +398,17 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
                 style: const TextStyle(fontSize: 16),
               ),
               actions: [
+                if (watch != null)
+                  IconButton(
+                    tooltip: '搜索正文',
+                    icon: const Icon(Icons.search),
+                    onPressed: _search,
+                  ),
+                IconButton(
+                  tooltip: '章节书签',
+                  icon: const Icon(Icons.bookmarks_outlined),
+                  onPressed: _showMarks,
+                ),
                 CommentsButton(item: widget.item, episode: _episode),
                 IconButton(
                   tooltip: '阅读设置',
@@ -354,7 +452,8 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
               ? const Center(child: CircularProgressIndicator())
               : _settings.paged
               ? NovelPagedView(
-                  key: ValueKey(_episode.url),
+                  key: ValueKey((_episode.url, _jumpId)),
+                  highlight: _highlight,
                   watch: watch,
                   title: watch.subtitle.isNotEmpty
                       ? watch.subtitle
@@ -402,9 +501,9 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
 
   Widget _buildContent(NovelWatch watch) {
     final style = _settings.textStyle(context);
-    final indent = _settings.indentFirstLine ? '　　' : '';
     final key = (
       _episode.url,
+      _jumpId,
       style,
       _scrollSize,
       MediaQuery.textScalerOf(context),
@@ -478,10 +577,13 @@ class _NovelReaderPageState extends State<NovelReaderPage> {
         }
         return Padding(
           padding: EdgeInsets.only(bottom: _settings.paragraphSpacing),
-          child: Text(
-            '$indent${block.text}',
+          child: novelText(
+            block.text,
+            block: i,
+            highlight: _highlight,
+            indent: _settings.indentFirstLine,
             style: style,
-            textAlign: _settings.justify ? TextAlign.justify : TextAlign.start,
+            align: _settings.justify ? TextAlign.justify : TextAlign.start,
           ),
         );
       },
