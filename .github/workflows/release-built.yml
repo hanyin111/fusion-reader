@@ -1,0 +1,48 @@
+name: Release verified five-platform build
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        required: true
+        type: string
+        description: Successful main build run ID
+permissions:
+  contents: write
+  actions: read
+concurrency: stable-release-publication
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify build, package names and contents
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/run.json"
+          sha=$(jq -er 'select(.conclusion=="success" and .head_branch=="main" and .event=="push" and .path==".github/workflows/build.yml") | .head_sha' "$RUNNER_TEMP/run.json")
+          git merge-base --is-ancestor "$sha" HEAD
+          version=$(git show "$sha:pubspec.yaml" | sed -n 's/^version: *//p' | cut -d+ -f1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git show "$sha:docs/releases/$version.md" > "$RUNNER_TEMP/notes.md" || cp "docs/releases/$version.md" "$RUNNER_TEMP/notes.md"
+          mkdir dist
+          for name in android-apks ios-unsigned windows-x64 macos linux-x64; do
+            gh run download "$RUN_ID" -n "$name" -D dist
+          done
+          cd dist
+          files=(FusionReader-"$version"-android-{arm64-v8a,armeabi-v7a,x86_64}.apk FusionReader-ios-unsigned.ipa FusionReader-"$version"-windows-x64.zip FusionReader-macos.zip FusionReader-linux-x64.tar.gz)
+          for file in "${files[@]}"; do
+            test -f "$file" && test ! -L "$file" && test "$(stat -c%s "$file")" -gt 1000000 || exit 1
+            case "$file" in
+              *.tar.gz) gzip -t "$file" ;;
+              *) unzip -tq "$file" ;;
+            esac
+          done
+          gh release create "v$version" --draft --target "$sha" --title "聚阅 v$version" --notes-file "$RUNNER_TEMP/notes.md" "${files[@]}"
+          gh release edit "v$version" --draft=false --latest
